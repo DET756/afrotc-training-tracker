@@ -7,6 +7,7 @@ import { EdgeSidebar } from "@/components/mobile/EdgeSidebar";
 import { FloatingDock } from "@/components/desktop/FloatingDock";
 import { useCadets } from "../hooks/useCadets";
 import { usePmtEvents } from "../hooks/usePmtEvents";
+import { useAttendance } from "../hooks/useAttendance";
 import { useAbsenceMemos } from "../hooks/useAbsenceMemos";
 import { useDeviationMemos } from "../hooks/useDeviationMemos";
 import { SubmitAbsenceMemoScreen } from "../screens/memoSubmission/SubmitAbsenceMemoScreen";
@@ -35,6 +36,7 @@ interface Props {
 export function MemoSubmissionApp({ userEmail, initialScreen, onConsumeInitialScreen }: Props) {
   const cadetsState = useCadets();
   const eventsState = usePmtEvents();
+  const attendanceState = useAttendance();
   const absenceState = useAbsenceMemos();
   const deviationState = useDeviationMemos();
 
@@ -47,8 +49,8 @@ export function MemoSubmissionApp({ userEmail, initialScreen, onConsumeInitialSc
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialScreen]);
 
-  const dataLoading = cadetsState.loading || eventsState.loading || absenceState.loading || deviationState.loading;
-  const loadError = cadetsState.error || eventsState.error || absenceState.error || deviationState.error;
+  const dataLoading = cadetsState.loading || eventsState.loading || attendanceState.loading || absenceState.loading || deviationState.loading;
+  const loadError = cadetsState.error || eventsState.error || attendanceState.error || absenceState.error || deviationState.error;
 
   const myCadet = useMemo(() => {
     if (!userEmail) return undefined;
@@ -88,6 +90,7 @@ export function MemoSubmissionApp({ userEmail, initialScreen, onConsumeInitialSc
                       <SubmitAbsenceMemoScreen
                         cadet={myCadet}
                         events={eventsState.events}
+                        attendance={attendanceState.attendance}
                         memos={absenceState.memos}
                         createMemo={absenceState.createMemo}
                         updateMemo={absenceState.updateMemo}
@@ -97,7 +100,7 @@ export function MemoSubmissionApp({ userEmail, initialScreen, onConsumeInitialSc
                   </TabsContent>
                   <TabsContent value="deviation">
                     <AnimatedPanel>
-                      <SubmitDeviationMemoScreen cadet={myCadet} memos={deviationState.memos} updateMemo={deviationState.updateMemo} />
+                      <SubmitDeviationMemoScreen cadet={myCadet} events={eventsState.events} memos={deviationState.memos} updateMemo={deviationState.updateMemo} />
                     </AnimatedPanel>
                   </TabsContent>
                 </>

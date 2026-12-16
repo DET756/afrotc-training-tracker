@@ -9,17 +9,18 @@ import { FileText, Send, CheckCircle2, Plus, Upload, CalendarClock } from "lucid
 import { SubmissionRequirementsDialog } from "../../components/SubmissionRequirementsDialog";
 import { uploadMemoPdf } from "../../lib/storage";
 import { flipAttendanceToPendingExcuse } from "../../lib/attendanceLink";
-import { ABSENCE_AS_CLASSES, ABSENCE_REASONS, INSTRUCTOR_BY_AS_CLASS, effectiveAbsenceMemoDeadline } from "../../domain/constants";
+import { ABSENCE_AS_CLASSES, ABSENCE_MEMO_AUTO_ASSIGN_START, ABSENCE_REASONS, INSTRUCTOR_BY_AS_CLASS, effectiveAbsenceMemoDeadline } from "../../domain/constants";
 import { asClassDateOptions } from "../../domain/attendance";
 import { formatCadetName } from "../../domain/nameUtils";
 import { shortDate, shortDateTime } from "../../domain/memoAnalytics";
 import type { AbsenceAsClass, AbsenceReason } from "../../domain/constants";
-import type { AbsenceMemo, PmtEvent, Cadet } from "../../domain/types";
+import type { AbsenceMemo, Attendance, PmtEvent, Cadet } from "../../domain/types";
 import type { AbsenceMemoInput } from "../../hooks/useAbsenceMemos";
 
 interface Props {
   cadet: Cadet;
   events: PmtEvent[];
+  attendance: Attendance[];
   memos: AbsenceMemo[];
   createMemo: (input: AbsenceMemoInput) => Promise<AbsenceMemo>;
   updateMemo: (id: string, input: Partial<AbsenceMemoInput>) => Promise<void>;
@@ -71,7 +72,7 @@ function historyLabel(events: PmtEvent[], memo: AbsenceMemo): string {
   return `${types.join(" + ")} - ${shortDate(matched[0].eventDate)}`;
 }
 
-export function SubmitAbsenceMemoScreen({ cadet, events, memos, createMemo, updateMemo, deleteMemo }: Props) {
+export function SubmitAbsenceMemoScreen({ cadet, events, attendance, memos, createMemo, updateMemo, deleteMemo }: Props) {
   const cadetId = cadet.id;
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [addAsClass, setAddAsClass] = useState(false);
@@ -90,9 +91,9 @@ export function SubmitAbsenceMemoScreen({ cadet, events, memos, createMemo, upda
   const [resubmitBusy, setResubmitBusy] = useState(false);
   const [resubmitError, setResubmitError] = useState<string | undefined>();
 
-  // Reporting an absence for a PMT that hasn't happened yet -- no Attendance record exists for it
-  // yet, so there's nothing to auto-assign from. A separate flow from the checklist above, which
-  // only ever lists absences Accountability has already recorded.
+  // Reporting an absence for a PMT with no Attendance record for this cadet yet (future, or past but
+  // not marked) -- there's nothing to auto-assign from. A separate flow from the checklist above,
+  // which only ever lists absences Accountability has already recorded.
   const NO_TW = "__no_tw__";
   const [futureTw, setFutureTw] = useState<string>(NONE);
   const [futureSelectedIds, setFutureSelectedIds] = useState<Set<string>>(new Set());
@@ -126,36 +127,44 @@ export function SubmitAbsenceMemoScreen({ cadet, events, memos, createMemo, upda
     [memos, cadetId]
   );
 
-  // Every PMT this cadet already has a memo covering, in any status -- excluded from "upcoming" so
-  // they can't pre-submit twice for the same future absence.
+  // Every PMT this cadet already has a memo covering, in any status -- excluded so they can't
+  // submit twice for the same absence.
   const myCoveredPmtIds = useMemo(() => new Set(memos.filter((m) => m.cadetId === cadetId).flatMap((m) => m.pmtEventIds)), [memos, cadetId]);
-  const upcomingEvents = useMemo(
+  // Any PMT Accountability already recorded this cadet for (in any status) is settled -- an Absent
+  // one already shows up under Past Absences, anything else means they weren't absent.
+  const myMarkedPmtIds = useMemo(() => new Set(attendance.filter((a) => a.cadetId === cadetId).map((a) => a.pmtEventId)), [attendance, cadetId]);
+  // Future PMTs, plus past ones nobody has marked this cadet for yet -- a cadet who knows they missed
+  // one can report it before their commander takes accountability. Past PMTs from before the memo
+  // system went live never count.
+  const reportableEvents = useMemo(
     () =>
       events
-        .filter((e) => new Date(e.eventDate).getTime() > Date.now() && !myCoveredPmtIds.has(e.id))
+        .filter((e) => !myCoveredPmtIds.has(e.id) && !myMarkedPmtIds.has(e.id))
+        .filter((e) => new Date(e.eventDate).getTime() > Date.now() || e.eventDate >= ABSENCE_MEMO_AUTO_ASSIGN_START)
         .sort((a, b) => a.eventDate.localeCompare(b.eventDate)),
-    [events, myCoveredPmtIds]
+    [events, myCoveredPmtIds, myMarkedPmtIds]
   );
+  const isPastEvent = (e: PmtEvent) => new Date(e.eventDate).getTime() <= Date.now();
 
   // TW-first cascading select (Section 3): pick a Training Week before any individual PMTs show up,
   // so a semester-long list of upcoming PMTs doesn't have to be scrolled through flat.
   const futureTwOptions = useMemo(() => {
     const weeks = new Set<number>();
     let hasNoTw = false;
-    for (const e of upcomingEvents) {
+    for (const e of reportableEvents) {
       if (e.trainingWeek === undefined) hasNoTw = true;
       else weeks.add(e.trainingWeek);
     }
     const options = [...weeks].sort((a, b) => a - b).map((tw) => ({ value: String(tw), label: `TW ${tw}` }));
     if (hasNoTw) options.push({ value: NO_TW, label: "No TW" });
     return options;
-  }, [upcomingEvents]);
+  }, [reportableEvents]);
 
   const futureEventsForTw = useMemo(() => {
     if (futureTw === NONE) return [];
-    if (futureTw === NO_TW) return upcomingEvents.filter((e) => e.trainingWeek === undefined);
-    return upcomingEvents.filter((e) => String(e.trainingWeek) === futureTw);
-  }, [upcomingEvents, futureTw]);
+    if (futureTw === NO_TW) return reportableEvents.filter((e) => e.trainingWeek === undefined);
+    return reportableEvents.filter((e) => String(e.trainingWeek) === futureTw);
+  }, [reportableEvents, futureTw]);
 
   const toggleFutureSelected = (id: string) => {
     setFutureSelectedIds((prev) => {
@@ -435,11 +444,10 @@ export function SubmitAbsenceMemoScreen({ cadet, events, memos, createMemo, upda
 
           <Card>
             <CardHeader>
-              <CardTitle>New Absence Memo</CardTitle>
+              <CardTitle>Past Absences</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="space-y-1.5">
-                <Label>Absences needing a memo</Label>
                 {myAssigned.length === 0 ? (
                   <p className="rounded-md border border-input p-3 text-sm text-muted-foreground">Nothing on file here</p>
                 ) : (
@@ -577,22 +585,26 @@ export function SubmitAbsenceMemoScreen({ cadet, events, memos, createMemo, upda
             <CardHeader>
               <CardTitle>
                 <CalendarClock className="h-4 w-4 text-primary" />
-                Future PMT's
+                Future &amp; Non Marked Absences
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
               {futureJustSubmitted && (
                 <div className="flex items-center gap-2 rounded-md border border-success/50 bg-success/10 p-3 text-sm text-success">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  Submitted. This will be confirmed once cadre marks the absence for real.
+                  Submitted. It's on record as of now and goes to OFC for review.
                 </div>
               )}
 
+              <p className="text-sm text-muted-foreground">
+                For a PMT you'll miss, or one you already missed that hasn't been marked yet. Once your commander marks a PMT, it no longer shows here.
+              </p>
+
               <div className="space-y-1.5">
                 <Label>Training Week</Label>
-                {upcomingEvents.length === 0 ? (
+                {reportableEvents.length === 0 ? (
                   <p className="rounded-md border border-input p-3 text-sm text-muted-foreground">
-                    No upcoming PMTs on the calendar right now (or you've already reported everything scheduled).
+                    No upcoming or unmarked PMTs right now (or you've already reported everything).
                   </p>
                 ) : (
                   <Select
@@ -622,13 +634,14 @@ export function SubmitAbsenceMemoScreen({ cadet, events, memos, createMemo, upda
                 <div className="space-y-1.5">
                   <Label>PMTs in this Training Week</Label>
                   {futureEventsForTw.length === 0 ? (
-                    <p className="rounded-md border border-input p-3 text-sm text-muted-foreground">No upcoming PMTs in this Training Week.</p>
+                    <p className="rounded-md border border-input p-3 text-sm text-muted-foreground">No upcoming or unmarked PMTs in this Training Week.</p>
                   ) : (
                     <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-md border border-input p-2">
                       {futureEventsForTw.map((e) => (
                         <label key={e.id} className="flex items-center gap-2 rounded px-1 py-1 text-sm hover:bg-accent">
                           <input type="checkbox" checked={futureSelectedIds.has(e.id)} onChange={() => toggleFutureSelected(e.id)} />
                           {eventLabel(events, e.id)}
+                          {isPastEvent(e) && <span className="text-xs text-muted-foreground">(not marked yet)</span>}
                         </label>
                       ))}
                     </div>
@@ -749,7 +762,7 @@ export function SubmitAbsenceMemoScreen({ cadet, events, memos, createMemo, upda
               {futureSubmitError && <p className="text-sm text-destructive">{futureSubmitError}</p>}
               <Button onClick={() => setFutureConfirmOpen(true)} disabled={futureSubmitting || !canSubmitFuture}>
                 <Send className="h-3.5 w-3.5" />
-                {futureSubmitting ? "Submitting..." : "Submit in advance"}
+                {futureSubmitting ? "Submitting..." : "Submit Memo"}
               </Button>
             </CardContent>
           </Card>
@@ -801,8 +814,8 @@ export function SubmitAbsenceMemoScreen({ cadet, events, memos, createMemo, upda
         requirements={REQUIREMENTS_LIST}
         intro={
           <>
-            This is for a PMT that <strong>hasn't happened yet</strong> -- not for reporting an absence that already occurred. If you already missed
-            a PMT, cancel this and use the "New Absence Memo" form instead.
+            This is for a PMT that <strong>hasn't happened yet</strong>, or one you missed that <strong>hasn't been marked yet</strong>. Your
+            submission time is what gets recorded. If your commander already marked you Absent, cancel this and use "Past Absences" instead.
           </>
         }
         onConfirm={async () => {

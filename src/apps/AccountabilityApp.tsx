@@ -83,6 +83,7 @@ export function AccountabilityApp({ unitScope, userEmail, permissionsConfig }: P
             retractAbsenceMemoAssignment={absenceMemoAssignmentsState.retractAssignment}
             linkPreSubmittedAttendance={absenceMemoAssignmentsState.linkPreSubmittedAttendance}
             discardOrphanedPreSubmission={absenceMemoAssignmentsState.discardOrphanedPreSubmission}
+            absenceMemoRefs={absenceMemoAssignmentsState.refs}
             refetchAbsenceMemoAssignments={absenceMemoAssignmentsState.refetch}
             unitScope={unitScope}
             userEmail={userEmail}

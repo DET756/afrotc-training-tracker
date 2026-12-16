@@ -9,11 +9,13 @@ import { PdfPreview } from "../../components/PdfPreview";
 import { uploadMemoPdf } from "../../lib/storage";
 import { shortDate, memoStatusVariant } from "../../domain/memoAnalytics";
 import { Badge } from "@/components/ui/badge";
-import type { DeviationMemo, Cadet } from "../../domain/types";
+import type { DeviationMemo, Cadet, PmtEvent } from "../../domain/types";
 import type { DeviationMemoInput } from "../../hooks/useDeviationMemos";
 
 interface Props {
   cadet: Cadet;
+  /** Resolves each memo's related PMTs to their Training Week -- combining is only allowed within one week. */
+  events: PmtEvent[];
   memos: DeviationMemo[];
   updateMemo: (id: string, input: Partial<DeviationMemoInput>) => Promise<void>;
 }
@@ -37,7 +39,15 @@ function reasonDisplay(memo: DeviationMemo): string {
   return memo.reason === "Other" && memo.reasonOther ? `Other: ${memo.reasonOther}` : memo.reason;
 }
 
-export function SubmitDeviationMemoScreen({ cadet, memos, updateMemo }: Props) {
+/** A PMT without a Training Week falls back to its calendar week (Monday's date), so it still groups with that week's other PMTs. */
+function weekOf(event: PmtEvent): { key: string; label: string } {
+  if (event.trainingWeek !== undefined) return { key: `tw-${event.trainingWeek}`, label: `TW ${event.trainingWeek}` };
+  const d = new Date(event.eventDate);
+  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7));
+  return { key: `cw-${monday.toISOString().slice(0, 10)}`, label: `Week of ${shortDate(monday.toISOString())}` };
+}
+
+export function SubmitDeviationMemoScreen({ cadet, events, memos, updateMemo }: Props) {
   const cadetId = cadet.id;
   const [submittingId, setSubmittingId] = useState<string | undefined>();
   const [file, setFile] = useState<File | undefined>();
@@ -47,10 +57,11 @@ export function SubmitDeviationMemoScreen({ cadet, memos, updateMemo }: Props) {
   const [confirmingMemo, setConfirmingMemo] = useState<DeviationMemo | undefined>();
 
   // Combining multiple separately-issued "missed your own Absence Memo deadline" memos (e.g. one
-  // auto-created for Tuesday's missed PMTs, a second one for Thursday's, created days apart) into
-  // one shared PDF submission -- each stays its own record (own due date/history), just gets marked
-  // Submitted with the same file. Only offered among memos that trace back to a missed PMT
-  // (relatedPmtEventIds set) -- a manually-assigned memo for an unrelated reason never joins in.
+  // auto-created for Tuesday's missed PT, a second for Tuesday's LLAB that crossed its deadline in a
+  // later hourly run, or Thursday's) into one shared PDF submission -- each stays its own record
+  // (own due date/history), just gets marked Submitted with the same file. Only offered among memos
+  // that trace back to a missed PMT (relatedPmtEventIds set), and only within one Training Week -- a
+  // manually-assigned memo for an unrelated reason never joins in.
   const [combineSelected, setCombineSelected] = useState<Set<string>>(new Set());
   const [combineFile, setCombineFile] = useState<File | undefined>();
   const [combineBusy, setCombineBusy] = useState(false);
@@ -68,8 +79,25 @@ export function SubmitDeviationMemoScreen({ cadet, memos, updateMemo }: Props) {
         .sort((a, b) => (a.dueDate ?? "").localeCompare(b.dueDate ?? "")),
     [memos, cadetId]
   );
-  const eligibleForCombine = useMemo(() => myAssigned.filter((m) => m.relatedPmtEventIds.length > 0), [myAssigned]);
-  const showCombineColumn = eligibleForCombine.length > 1;
+  const eventsById = useMemo(() => new Map(events.map((e) => [e.id, e])), [events]);
+  const weekByMemoId = useMemo(() => {
+    const map = new Map<string, { key: string; label: string }>();
+    for (const m of myAssigned) {
+      const event = m.relatedPmtEventIds.map((id) => eventsById.get(id)).find((e): e is PmtEvent => !!e);
+      if (event) map.set(m.id, weekOf(event));
+    }
+    return map;
+  }, [myAssigned, eventsById]);
+  // Only a week holding 2+ of these memos has anything to combine.
+  const combinableWeekKeys = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const w of weekByMemoId.values()) counts.set(w.key, (counts.get(w.key) ?? 0) + 1);
+    return new Set([...counts].filter(([, n]) => n > 1).map(([key]) => key));
+  }, [weekByMemoId]);
+  const isCombinable = (m: DeviationMemo) => combinableWeekKeys.has(weekByMemoId.get(m.id)?.key ?? "");
+  const showCombineColumn = combinableWeekKeys.size > 0;
+  // Everything already checked shares one week -- anything from a different week stays disabled.
+  const selectedWeekKey = [...combineSelected].map((id) => weekByMemoId.get(id)?.key).find((k) => !!k);
 
   const toggleCombineSelected = (id: string) => {
     setCombineSelected((prev) => {
@@ -133,6 +161,10 @@ export function SubmitDeviationMemoScreen({ cadet, memos, updateMemo }: Props) {
   // doesn't apply here.
   const handleCombineSubmit = async () => {
     if (!combineFile || combineSelected.size === 0) return;
+    if (new Set([...combineSelected].map((id) => weekByMemoId.get(id)?.key)).size > 1) {
+      setCombineError("Only memos from the same Training Week can be combined.");
+      return;
+    }
     setCombineBusy(true);
     setCombineError(undefined);
     try {
@@ -186,8 +218,18 @@ export function SubmitDeviationMemoScreen({ cadet, memos, updateMemo }: Props) {
                   <TableRow key={m.id}>
                     {showCombineColumn && (
                       <TableCell>
-                        {m.relatedPmtEventIds.length > 0 && (
-                          <input type="checkbox" checked={combineSelected.has(m.id)} onChange={() => toggleCombineSelected(m.id)} />
+                        {isCombinable(m) && (
+                          <input
+                            type="checkbox"
+                            checked={combineSelected.has(m.id)}
+                            disabled={!!selectedWeekKey && weekByMemoId.get(m.id)?.key !== selectedWeekKey}
+                            title={
+                              !!selectedWeekKey && weekByMemoId.get(m.id)?.key !== selectedWeekKey
+                                ? "Only memos from the same Training Week can be combined"
+                                : undefined
+                            }
+                            onChange={() => toggleCombineSelected(m.id)}
+                          />
                         )}
                       </TableCell>
                     )}
@@ -196,7 +238,14 @@ export function SubmitDeviationMemoScreen({ cadet, memos, updateMemo }: Props) {
                       {isOverdue(m) && " (overdue)"}
                     </TableCell>
                     <TableCell className="max-w-sm">
-                      <div>{reasonDisplay(m)}</div>
+                      <div>
+                        {reasonDisplay(m)}
+                        {weekByMemoId.get(m.id) && (
+                          <Badge variant="outline" className="ml-1.5 text-[10px]">
+                            {weekByMemoId.get(m.id)!.label}
+                          </Badge>
+                        )}
+                      </div>
                       {m.purpose && <div className="text-xs text-muted-foreground">{m.purpose}</div>}
                     </TableCell>
                     <TableCell>{m.assignedBy}</TableCell>
@@ -246,8 +295,8 @@ export function SubmitDeviationMemoScreen({ cadet, memos, updateMemo }: Props) {
             {showCombineColumn && (
               <div className="mt-3 rounded-md border border-input p-3">
                 <p className="mb-2 text-sm text-muted-foreground">
-                  Missed the deadline for more than one? Check the ones above that are really the same explanation (e.g. you waited until after
-                  Thursday's PMT to submit for Tuesday's) and upload one PDF covering all of them.
+                  Missed the deadline for more than one PMT in the same Training Week? Check them above and upload one PDF covering all of
+                  them. Memos from different Training Weeks have to be submitted separately.
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   {combineFile ? (

@@ -12,7 +12,7 @@ import { shortDateTime } from "../../domain/memoAnalytics";
 import { compareByLastName, formatCadetName } from "../../domain/nameUtils";
 import { isCortesGaray, type UnitScope } from "../../domain/access";
 import type { AttendanceInput } from "../../hooks/useAttendance";
-import type { Attendance, PermissionsConfig, PmtEvent, Cadet, TrainingObjective } from "../../domain/types";
+import type { AbsenceMemoRef, Attendance, PermissionsConfig, PmtEvent, Cadet, TrainingObjective } from "../../domain/types";
 
 interface Props {
   roster: Cadet[];
@@ -34,6 +34,8 @@ interface Props {
   retractAbsenceMemoAssignment: (cadetId: string, pmtEventId: string, opts?: { refetch?: boolean }) => Promise<void>;
   linkPreSubmittedAttendance: (cadetId: string, pmtEventId: string, attendanceId: string, opts?: { refetch?: boolean }) => Promise<boolean>;
   discardOrphanedPreSubmission: (cadetId: string, pmtEventId: string, opts?: { refetch?: boolean }) => Promise<void>;
+  /** Every Absence Memo's PMT/attendance link -- used to warn before saving a cadet who already submitted a memo for this PMT as anything but Absent. */
+  absenceMemoRefs: AbsenceMemoRef[];
   /** Exactly one full refetch of each collection after a multi-cadet Save, instead of one per cadet (Section: mobile crash fix). */
   refetchAttendance: (silent?: boolean) => Promise<void>;
   refetchAbsenceMemoAssignments: (silent?: boolean) => Promise<void>;
@@ -61,6 +63,7 @@ export function AttendanceScreen({
   retractAbsenceMemoAssignment,
   linkPreSubmittedAttendance,
   discardOrphanedPreSubmission,
+  absenceMemoRefs,
   refetchAttendance,
   refetchAbsenceMemoAssignments,
   initialPmtEventId,
@@ -440,8 +443,32 @@ export function AttendanceScreen({
       setMissingReasonCadetIds(missing);
       return;
     }
+    proceedToSave();
+  };
+
+  // A cadet can submit an Absence Memo for this PMT before Accountability records them at all (Memo
+  // Submission's "Future & Non Marked Absences"). Saving them as anything but Absent makes that memo
+  // moot, so the commander is told who submitted one before the save goes through.
+  const [preSubmittedCadetIds, setPreSubmittedCadetIds] = useState<string[]>([]);
+  const proceedToSave = () => {
+    if (!selectedEventId) return;
+    const flagged = Object.entries(pending)
+      .filter(([cadetId, v]) => {
+        if (v.status === NONE || v.status === "A") return false;
+        return absenceMemoRefs.some((m) => {
+          if (m.cadetId !== cadetId || m.status !== "Pending") return false;
+          const index = m.pmtEventIds.indexOf(selectedEventId);
+          return index !== -1 && !m.attendanceIds[index];
+        });
+      })
+      .map(([cadetId]) => cadetId);
+    if (flagged.length > 0) {
+      setPreSubmittedCadetIds(flagged);
+      return;
+    }
     void handleSave();
   };
+  const cadetsWithPreSubmission = preSubmittedCadetIds.map((id) => roster.find((c) => c.id === id)).filter((c): c is Cadet => !!c);
 
   const cadetsMissingReason = missingReasonCadetIds.map((id) => roster.find((c) => c.id === id)).filter((c): c is Cadet => !!c);
   const allMissingReasonsFilled = missingReasonCadetIds.every((id) => !!getValue(id).absenceReason);
@@ -498,10 +525,42 @@ export function AttendanceScreen({
               disabled={!allMissingReasonsFilled}
               onClick={() => {
                 setMissingReasonCadetIds([]);
-                void handleSave();
+                proceedToSave();
               }}
             >
               Continue
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={preSubmittedCadetIds.length > 0} onOpenChange={(open) => !open && setPreSubmittedCadetIds([])}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Absence memo already submitted</DialogTitle>
+            <DialogDescription>
+              {cadetsWithPreSubmission.length === 1 ? "This cadet" : "These cadets"} submitted an absence memo for this PMT, but{" "}
+              {cadetsWithPreSubmission.length === 1 ? "is" : "are"} not being marked Absent. Saving as-is withdraws that memo.
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="space-y-1 text-sm">
+            {cadetsWithPreSubmission.map((cadet) => (
+              <li key={cadet.id}>
+                {formatCadetName(cadet)} submitted an absence memo for this PMT — marking {getValue(cadet.id).status}
+              </li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setPreSubmittedCadetIds([])}>
+              Go back
+            </Button>
+            <Button
+              onClick={() => {
+                setPreSubmittedCadetIds([]);
+                void handleSave();
+              }}
+            >
+              Save anyway
             </Button>
           </DialogFooter>
         </DialogContent>

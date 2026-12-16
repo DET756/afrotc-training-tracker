@@ -10,7 +10,15 @@ import { AlertTriangle, BarChart3, TrendingUp, CheckCircle2, Clock, ListOrdered 
 import { cn } from "@/lib/utils";
 import { MobileFiltersButton } from "@/components/mobile/MobileFiltersButton";
 import { PLO_SECTIONS, PLO_SHORT_CODE, FLIGHTS, GROUPS, DEV_LEVELS, GMC_DEV_LEVELS, POC_DEV_LEVELS, deriveClass, type DevLevel, type Flight, type Group, type PloSection } from "../../domain/constants";
-import { computeCohortSummary, computeCompletionByPlo, computeOverdueObjectives, computeMissingObjectivesByCadet, crosstabCellFor, type PloCompletionRow } from "../../domain/analytics";
+import {
+  computeCohortSummary,
+  computeCompletionByCadet,
+  computeCompletionByPlo,
+  computeOverdueObjectives,
+  computeMissingObjectivesByCadet,
+  crosstabCellFor,
+  type PloCompletionRow,
+} from "../../domain/analytics";
 import { groupByPlo } from "../../domain/objectiveGrouping";
 import { SIX_ONE_PARENT_ID, computeSixOneRollup } from "../../domain/sixOneRollup";
 import { compareByLastName, formatCadetNameCompact } from "../../domain/nameUtils";
@@ -191,6 +199,11 @@ export function TrainingObjectivesAnalyticsView({
     [filteredCatalog]
   );
   const crosstabCadets = useMemo(() => [...filteredCadets].sort((a, b) => compareByLastName(a.name, b.name)), [filteredCadets]);
+  // Same completion % the Overall tile uses, per cadet, against whichever PLO filter is active.
+  const crosstabPercentByCadet = useMemo(
+    () => new Map(computeCompletionByCadet(filteredCadets, filteredCatalog, completions, pmtEvents).map((r) => [r.cadetId, r.percent])),
+    [filteredCadets, filteredCatalog, completions, pmtEvents]
+  );
   const crosstabCompletionsByCadet = useMemo(() => {
     const map = new Map<string, Completion[]>();
     for (const c of completions) {
@@ -411,7 +424,13 @@ export function TrainingObjectivesAnalyticsView({
                 <Table aria-label="Completed Training Objectives by cadet">
                   <TableHeader>
                     <TableRow>
-                      <TableHead rowSpan={2} className="sticky left-0 top-0 z-20 h-auto min-w-28 bg-background px-2 py-1 align-bottom text-xs">
+                      <TableHead
+                        rowSpan={2}
+                        className="sticky left-0 top-0 z-20 h-auto w-10 min-w-10 max-w-10 bg-background px-1 py-1 text-center align-bottom text-xs"
+                      >
+                        %
+                      </TableHead>
+                      <TableHead rowSpan={2} className="sticky left-10 top-0 z-20 h-auto min-w-28 bg-background px-2 py-1 align-bottom text-xs">
                         Cadet
                       </TableHead>
                       {crosstabPloGroups.map((group) => (
@@ -444,7 +463,10 @@ export function TrainingObjectivesAnalyticsView({
                   <TableBody>
                     {crosstabCadets.map((cadet) => (
                       <TableRow key={cadet.id}>
-                        <TableCell className="sticky left-0 z-10 h-5 whitespace-nowrap bg-background px-2 py-0.5 text-xs">{formatCadetNameCompact(cadet)}</TableCell>
+                        <TableCell className="sticky left-0 z-10 h-5 w-10 min-w-10 max-w-10 bg-background px-1 py-0.5 text-center text-xs tabular-nums">
+                          {crosstabPercentByCadet.get(cadet.id) ?? 0}%
+                        </TableCell>
+                        <TableCell className="sticky left-10 z-10 h-5 whitespace-nowrap bg-background px-2 py-0.5 text-xs">{formatCadetNameCompact(cadet)}</TableCell>
                         {crosstabPloGroups.flatMap((group) =>
                           group.objectives.map((objective, i) => {
                             const cell = !cadet.devLevel

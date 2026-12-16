@@ -22,6 +22,7 @@ import {
   currentPersonName,
   getAuthorizedDeviationAssigners,
   getCcEligiblePeople,
+  isCortesGaray,
   isDeviationMemoViaCc,
   isOfc,
   isWithinDeviationAssignWindow,
@@ -196,6 +197,75 @@ export function DeviationMemosScreen({
     [visibleMemos]
   );
   const reviewableSubmitted = useMemo(() => submitted.filter(canReview), [submitted, rule.reviewOwnOnly, userEmail]);
+  // Bulk actions (Accept all, Delete selected) are the SAE's alone -- everyone else decides memo by memo.
+  const isSae = isCortesGaray(userEmail, permissionsConfig);
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const toggleSelected = (id: string) =>
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const toggleAllSelected = (list: DeviationMemo[]) =>
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      const allOn = list.every((m) => next.has(m.id));
+      for (const m of list) {
+        if (allOn) next.delete(m.id);
+        else next.add(m.id);
+      }
+      return next;
+    });
+  // Filtered against the live list so a memo deleted elsewhere never lingers in the selection.
+  const selectedMemos = useMemo(() => memos.filter((m) => selectedIds.has(m.id)), [memos, selectedIds]);
+  const selectHead = (list: DeviationMemo[]) =>
+    isSae && (
+      <TableHead className="w-8">
+        <input
+          type="checkbox"
+          aria-label="Select all in this table"
+          checked={list.length > 0 && list.every((m) => selectedIds.has(m.id))}
+          disabled={list.length === 0}
+          onChange={() => toggleAllSelected(list)}
+        />
+      </TableHead>
+    );
+  const selectCell = (m: DeviationMemo) =>
+    isSae && (
+      <TableCell className="w-8">
+        <input type="checkbox" aria-label={`Select ${m.cadetName}`} checked={selectedIds.has(m.id)} onChange={() => toggleSelected(m.id)} />
+      </TableCell>
+    );
+  const selectColSpan = isSae ? 1 : 0;
+
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeletePassword, setBulkDeletePassword] = useState("");
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDeleteError, setBulkDeleteError] = useState<string | undefined>();
+  const closeBulkDelete = () => {
+    if (bulkDeleting) return;
+    setBulkDeleteOpen(false);
+    setBulkDeletePassword("");
+    setBulkDeleteError(undefined);
+  };
+  const handleBulkDelete = async () => {
+    if (!bulkDeletePassword || selectedMemos.length === 0) return;
+    setBulkDeleting(true);
+    setBulkDeleteError(undefined);
+    try {
+      await reauthenticate(bulkDeletePassword);
+      for (const m of selectedMemos) await deleteMemo(m.id);
+      setSelectedIds(new Set());
+      setBulkDeleteOpen(false);
+      setBulkDeletePassword("");
+    } catch (e) {
+      setBulkDeleteError(e instanceof Error ? e.message : "Failed to delete -- check your password.");
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
 
   const [bulkAcceptConfirmOpen, setBulkAcceptConfirmOpen] = useState(false);
   const [bulkAccepting, setBulkAccepting] = useState(false);
@@ -411,6 +481,12 @@ export function DeviationMemosScreen({
           <span className="truncate">Deviation Memos</span>
         </h2>
         <div className="flex shrink-0 items-center gap-2">
+          {isSae && selectedMemos.length > 0 && (
+            <Button size="sm" variant="destructive" onClick={() => setBulkDeleteOpen(true)}>
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete selected ({selectedMemos.length})
+            </Button>
+          )}
           {!rule.reviewOwnOnly && (
             <Button
               variant={mineOnly ? "default" : "outline"}
@@ -479,7 +555,7 @@ export function DeviationMemosScreen({
                 </Badge>
               )}
             </CardTitle>
-            {reviewableSubmitted.length > 0 && (
+            {isSae && reviewableSubmitted.length > 0 && (
               <Button size="sm" variant="outline" onClick={() => setBulkAcceptConfirmOpen(true)}>
                 Accept all ({reviewableSubmitted.length})
               </Button>
@@ -490,6 +566,7 @@ export function DeviationMemosScreen({
             <Table aria-label="Submitted deviation memos">
               <TableHeader>
                 <TableRow>
+                  {selectHead(submitted)}
                   <TableHead>Submitted</TableHead>
                   <TableHead>Cadet</TableHead>
                   <TableHead>Reason</TableHead>
@@ -502,6 +579,7 @@ export function DeviationMemosScreen({
               <TableBody>
                 {submitted.map((m) => (
                   <TableRow key={m.id}>
+                    {selectCell(m)}
                     <TableCell>{shortDate(m.submittedAt)}</TableCell>
                     <TableCell>
                       {m.cadetName}
@@ -540,7 +618,7 @@ export function DeviationMemosScreen({
                 ))}
                 {submitted.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={7} className="text-center text-muted-foreground">
+                    <TableCell colSpan={7 + selectColSpan} className="text-center text-muted-foreground">
                       Nothing awaiting review.
                     </TableCell>
                   </TableRow>
@@ -560,6 +638,7 @@ export function DeviationMemosScreen({
             <Table aria-label="Assigned deviation memos">
               <TableHeader>
                 <TableRow>
+                  {selectHead(assigned)}
                   <TableHead>Cadet</TableHead>
                   <TableHead>Reason</TableHead>
                   <TableHead>Related PMT</TableHead>
@@ -572,6 +651,7 @@ export function DeviationMemosScreen({
               <TableBody>
                 {assigned.map((m) => (
                   <TableRow key={m.id}>
+                    {selectCell(m)}
                     <TableCell>
                       {m.cadetName}
                       {isDeviationMemoViaCc(userEmail, m) && (
@@ -609,7 +689,7 @@ export function DeviationMemosScreen({
                 ))}
                 {assigned.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={7} className="text-center text-muted-foreground">
+                    <TableCell colSpan={7 + selectColSpan} className="text-center text-muted-foreground">
                       Nothing outstanding.
                     </TableCell>
                   </TableRow>
@@ -629,6 +709,7 @@ export function DeviationMemosScreen({
             <Table aria-label="Processed deviation memos">
               <TableHeader>
                 <TableRow>
+                  {selectHead(processed)}
                   <TableHead>Reviewed</TableHead>
                   <TableHead>Cadet</TableHead>
                   <TableHead>Reason</TableHead>
@@ -644,6 +725,7 @@ export function DeviationMemosScreen({
               <TableBody>
                 {processed.map((m) => (
                   <TableRow key={m.id}>
+                    {selectCell(m)}
                     <TableCell>{shortDate(m.reviewedAt)}</TableCell>
                     <TableCell>
                       {m.cadetName}
@@ -690,7 +772,7 @@ export function DeviationMemosScreen({
                 ))}
                 {processed.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={10} className="text-center text-muted-foreground">
+                    <TableCell colSpan={10 + selectColSpan} className="text-center text-muted-foreground">
                       Nothing processed yet.
                     </TableCell>
                   </TableRow>
@@ -922,6 +1004,35 @@ export function DeviationMemosScreen({
               </DialogFooter>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={bulkDeleteOpen} onOpenChange={(o) => !o && closeBulkDelete()}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete {selectedMemos.length} deviation memos?</DialogTitle>
+            <DialogDescription>This permanently deletes every memo below and cannot be undone. Enter your password to confirm.</DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-48 space-y-1 overflow-y-auto text-sm">
+            {selectedMemos.map((m) => (
+              <li key={m.id} className="text-muted-foreground">
+                {m.cadetName} — {reasonDisplay(m)} ({m.status})
+              </li>
+            ))}
+          </ul>
+          <div className="grid gap-1.5">
+            <Label>Your password</Label>
+            <Input type="password" value={bulkDeletePassword} onChange={(e) => setBulkDeletePassword(e.target.value)} autoComplete="current-password" />
+          </div>
+          {bulkDeleteError && <p className="text-sm text-destructive">{bulkDeleteError}</p>}
+          <DialogFooter>
+            <Button variant="secondary" onClick={closeBulkDelete} disabled={bulkDeleting}>
+              Cancel
+            </Button>
+            <Button variant="destructive" onClick={handleBulkDelete} disabled={bulkDeleting || !bulkDeletePassword || selectedMemos.length === 0}>
+              {bulkDeleting ? "Deleting..." : `Delete ${selectedMemos.length}`}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
