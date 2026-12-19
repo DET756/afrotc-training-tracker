@@ -11,7 +11,7 @@ const LINKS = [
   {
     label: "GitHub Repository",
     description: "Source code for this hub -- issues, commit history, and the deploy workflow.",
-    href: "https://github.com/Gorjanski11/afrotc-training-tracker",
+    href: "https://github.com/DET756/afrotc-training-tracker",
     icon: FolderGit2,
   },
 ];
